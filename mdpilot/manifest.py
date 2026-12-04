@@ -14,7 +14,8 @@ FEATURES = {
   "forward_watch": True,
   "lateral_gate": True,
   "power": True,
-  "torque_learning": True,
+  # Off: on this car the learned torque factor swings from drive to drive, so the port's fixed values are used.
+  "torque_learning": False,
 }
 
 

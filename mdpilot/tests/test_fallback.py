@@ -85,7 +85,8 @@ class TestHooksFallBack(unittest.TestCase):
     cond = lambda started, params, CP: started  # noqa: E731
     procs = [PythonProcess(name, f"selfdrive.fake.{name}", cond) for name in ("card", "plannerd", "torqued", "hardwared")]
     procs.append(NativeProcess("selfdrived", "x", ["./x"], cond))
-    with mock.patch.dict(os.environ, {manifest.OFF_ENV: ""}), mock.patch.object(hooks, "report") as report:
+    with mock.patch.dict(os.environ, {manifest.OFF_ENV: ""}), mock.patch.object(hooks, "report") as report, \
+         mock.patch.dict(manifest.FEATURES, dict.fromkeys(manifest.FEATURES, True)):
       out = {p.name: p for p in processes.apply(procs)}
       self.assertFalse(manifest.enabled("follow_cruise"))
       self.assertFalse(manifest.enabled("forward_watch"))
