@@ -6,8 +6,8 @@ from cereal import car, log
 from openpilot.common.realtime import DT_MDL
 from openpilot.mdpilot.features.follow_cruise.coast import coast_decel
 from openpilot.mdpilot.features.follow_cruise.planner import (ACCEL_REQUEST_TIME, COAST_MIN_DWELL, LEAD_ENTER_TIME, LEAD_EXIT_TIME,
-                                                              MIN_GAP_M, MIN_GAP_T, REACTION_T, TREND_COAST_THW, FollowPlanner,
-                                                              GapTrend, LeadFilter, envelope_speed, needed_decel,
+                                                              MIN_GAP_M, MIN_GAP_T, REACTION_T, TREND_FAST_THW, TREND_THW,
+                                                              FollowPlanner, GapTrend, LeadFilter, envelope_speed, needed_decel,
                                                               required_decel)
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 
@@ -395,7 +395,7 @@ class TestFollowPlannerGapTrend(unittest.TestCase):
         break
       out, d = run_gap(follower, scene, d, 3., DT_MDL, 27.8)
     assert out.coast_request
-    assert d / 27.8 < TREND_COAST_THW
+    assert d / 27.8 < TREND_THW
     assert d > 45.
     assert out.closing > 1.5
 
@@ -404,13 +404,65 @@ class TestFollowPlannerGapTrend(unittest.TestCase):
     scene.set_lead(55., 27.8)
     assert not run(Follower(), scene, 3.).coast_request
 
-  def test_far_approach_is_trimmed_not_coasted(self):
+  def test_shrinking_gap_to_a_lead_pulling_away_is_ignored(self):
+    for v_lead, limited in ((27.8, True), (30., False)):
+      with self.subTest(v_lead=v_lead):
+        follower = Follower()
+        scene = Scene(v_ego=27.8, v_cruise=27.8)
+        limits = []
+        d = 60.
+        for _ in range(round(5. / DT_MDL)):
+          out, d = run_gap(follower, scene, d, 3., DT_MDL, v_lead)
+          limits.append(out.coast_request or out.alert_level > 0 or out.lead_limited)
+        self.assertEqual(limited, any(limits))
+
+  def test_wavering_distance_to_a_far_lead_changes_nothing(self):
+    for start, moves in ((87., ((18., 1.3), (0., 1.), (-10., 2.))), (92., ((12., 2.), (0., 1.), (-6., 4.)) * 3)):
+      with self.subTest(start=start):
+        follower = Follower()
+        scene = Scene(v_ego=27.8, v_cruise=27.8)
+        limits = []
+        d = start
+        for closing, seconds in moves:
+          for _ in range(round(seconds / DT_MDL)):
+            out, d = run_gap(follower, scene, d, closing, DT_MDL, 27.8)
+            self.assertGreater(d / 27.8, TREND_THW)
+            limits.append(out.coast_request or out.alert_level > 0 or out.lead_limited)
+        self.assertFalse(any(limits))
+
+  def test_fast_approach_vision_misses_is_coasted_from_farther_out(self):
     scene = Scene(v_ego=27.8, v_cruise=27.8)
-    out, d = run_gap(Follower(), scene, 90., 4., 4., 27.8)
-    assert d / 27.8 > TREND_COAST_THW
-    assert not out.coast_request
-    assert out.lead_limited
-    assert out.v_target < 27.5
+    follower = Follower()
+    out, d = run_gap(follower, scene, 110., 9., 1., 27.8)
+    while d / 27.8 > TREND_THW and not out.coast_request:
+      out, d = run_gap(follower, scene, d, 9., DT_MDL, 27.8)
+    assert out.coast_request
+    assert TREND_THW + 0.1 < d / 27.8 < TREND_FAST_THW
+
+  def test_coast_on_a_fast_approach_lasts_while_the_car_closes_in(self):
+    for closing, misread in ((5.8, 0.), (6., 0.), (6.3, 0.), (6.3, 8.)):
+      with self.subTest(closing=closing, misread=misread):
+        follower = Follower()
+        scene = Scene(v_ego=27.8, v_cruise=27.8)
+        v_ego, d, coasts = 27.8, 110., []
+        while v_ego > 27.8 - closing + 1.5 and d > 30.:
+          out, _ = run_gap(follower, scene, d + (misread if 30 <= sum(coasts) < 40 else 0.), 0., DT_MDL, v_ego)
+          coasts.append(out.coast_request)
+          scene.cs.aEgo = -0.5 if out.coast_request else 0.
+          d -= (v_ego - 27.8 + closing) * DT_MDL
+          v_ego += scene.cs.aEgo * DT_MDL
+          scene.cs.vEgo = v_ego
+        self.assertTrue(coasts[-1])
+        self.assertEqual(sorted(coasts), coasts)
+
+  def test_distance_that_settles_nearer_is_not_a_fast_approach(self):
+    follower = Follower()
+    scene = Scene(v_ego=27.8, v_cruise=27.8)
+    d = 110.
+    for closing, seconds in ((14., 2.5), (0., 3.)):
+      for _ in range(round(seconds / DT_MDL)):
+        out, d = run_gap(follower, scene, d, closing, DT_MDL, 27.8)
+        self.assertFalse(out.coast_request or out.alert_level > 0)
 
 
 class TestAccelRequest(unittest.TestCase):

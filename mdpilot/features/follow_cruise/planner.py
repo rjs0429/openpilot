@@ -7,7 +7,8 @@ once the lead needs most of what coasting gives, the cruise is canceled into a c
 still solved alongside for its collision warning.
 
 The vision lead's speed shows only part of how fast the car closes in; the gap's own trend shows the rest. Within
-a short time gap, where the gap is measured well enough, the lead is taken to be as slow as that trend is sure of.
+a short time gap, where the gap is measured well enough, the lead is taken to be as slow as that trend is sure of,
+unless vision sees it pulling away.
 """
 import math
 from dataclasses import dataclass
@@ -47,9 +48,16 @@ LEAD_EXIT_TIME = (1.5, 3.0)
 LEAD_D_TAU = 0.25
 LEAD_V_TAU = 0.5
 
-# The gap trend counts for trimming within TREND_TRIM_THW and for coasting and alerts within TREND_COAST_THW.
-TREND_TRIM_THW = 3.0
-TREND_COAST_THW = 2.2
+# The gap trend counts within TREND_THW, but not for a lead vision sees pulling away faster than TREND_MAX_OPENING: the
+# distance to a car just picked up takes a while to settle.
+TREND_THW = 2.2
+TREND_MAX_OPENING = 1.0  # m/s
+# The distance to a farther car wavers, so out to TREND_FAST_THW only a trend this fast for this long counts, and only
+# while the measured gap is less than TREND_FAST_AHEAD_M behind it. A coast keeps it counting: coasting slows the closing.
+TREND_FAST_THW = 3.0
+TREND_FAST_CLOSING = 5.0  # m/s
+TREND_FAST_TIME = 2.0
+TREND_FAST_AHEAD_M = 4.
 TREND_ACCEL_NOISE = 0.5  # m/s^2, how fast the lead may change speed
 TREND_GAP_NOISE_M = 0.5
 TREND_GAP_NOISE_PER_M = 0.04
@@ -238,6 +246,7 @@ class FollowPlanner:
     self.grade_pct = 0.
     self._grade_init = False
     self._trend_closing: float | None = None
+    self._fast_timer = 0.
     self._coast = False
     self._coast_timer = 0.
     self._coast_dwell = COAST_MIN_DWELL
@@ -250,6 +259,7 @@ class FollowPlanner:
     self.lead = LeadFilter()
     self.trend.reset()
     self._trend_closing = None
+    self._fast_timer = 0.
     self._coast = False
     self._coast_timer = 0.
     self._coast_dwell = COAST_MIN_DWELL
@@ -275,7 +285,7 @@ class FollowPlanner:
     a_coast = coast_decel(v_ego, self.grade_pct)
     t_follow = upstream_planner.follow_time(sm['selfdriveState'].personality)
     thw = self.lead.d_rel / max(v_ego, 1.) if lead else math.inf
-    v_lead = self._lead_speed(v_ego, thw, TREND_COAST_THW)
+    v_lead = self._lead_speed(v_ego, thw)
 
     gap = following_gap(v_lead, t_follow) if lead else 0.
     room = closing_room(v_ego, self.lead.d_rel, v_lead, gap) if lead else math.inf
@@ -283,9 +293,7 @@ class FollowPlanner:
 
     v_goal = v_cruise
     if lead:
-      v_lead_trim = self._lead_speed(v_ego, thw, TREND_TRIM_THW)
-      room_trim = closing_room(v_ego, self.lead.d_rel, v_lead_trim, following_gap(v_lead_trim, t_follow))
-      v_goal = min(v_goal, envelope_speed(v_lead_trim, room_trim, TRIM_SHARE * a_coast))
+      v_goal = min(v_goal, envelope_speed(v_lead, room, TRIM_SHARE * a_coast))
       if not lead_present(lead_msg) and self._v_target is not None:
         v_goal = min(v_goal, self._v_target)
     lead_limited = v_goal < v_cruise
@@ -323,16 +331,25 @@ class FollowPlanner:
     if not lead_present(lead):
       self.trend.reset()
       self._trend_closing = None
+      self._fast_timer = 0.
       return
     self.trend.update(lead.dRel, lead.vLead - v_ego, a_ego, dt)
     bound = self.trend.closing_bound
-    if self._trend_closing is None or bound is None:
+    if self._trend_closing is None:
       self._trend_closing = bound
     else:
       self._trend_closing = _lowpass(self._trend_closing, bound, TREND_TAU, dt)
+    if self._trend_closing >= TREND_FAST_CLOSING:
+      self._fast_timer += dt
+    elif not self._coast:
+      self._fast_timer = 0.
 
-  def _lead_speed(self, v_ego: float, thw: float, max_thw: float) -> float:
-    if thw < max_thw and self._trend_closing is not None:
+  def _lead_speed(self, v_ego: float, thw: float) -> float:
+    keeps_up = self._coast or self.lead.d_rel - self.trend.gap < TREND_FAST_AHEAD_M
+    fast = self._fast_timer >= TREND_FAST_TIME - 1e-6 and keeps_up
+    max_thw = TREND_FAST_THW if fast else TREND_THW
+    pulling_away = self.lead.v_lead - v_ego > TREND_MAX_OPENING
+    if thw < max_thw and self._trend_closing is not None and not pulling_away:
       return min(self.lead.v_lead, v_ego - self._trend_closing)
     return self.lead.v_lead
 
