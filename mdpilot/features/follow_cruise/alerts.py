@@ -53,7 +53,7 @@ class FollowAlerts:
     self.plan_lost_alert = _prompt("followUnavailable", ("Take Control", "Gap Assist Unavailable"),
                                    ("take control", "gap assist unavailable"))
     self.accel_alert = permanent_alert("followAccelPrompt",
-                                       ("speed up with the gas", "release to keep the speed") if is_mici() else
+                                       ("press the gas", "release to keep the speed") if is_mici() else
                                        ("Speed Up With the Gas Pedal", "Release It to Keep the Speed"),
                                        AlertStatus.normal, AlertSize.mid, Priority.LOW, VisualAlert.none,
                                        AudibleAlert.none, 0.)

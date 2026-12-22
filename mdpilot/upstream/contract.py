@@ -52,6 +52,8 @@ SOURCES = (
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer._draw_set_speed", "self._set_speed_changed_time"),
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer._draw_set_speed", "self._engaged"),
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer._render", "self._draw_set_speed(rect)"),
+  ("openpilot.selfdrive.ui.mici.onroad.alert_renderer", "AlertRenderer._draw_text",
+   "elif len(alert_text1) <= 16:\n      can_draw_second_line = True"),
 )
 
 # processes the fork replaces by name

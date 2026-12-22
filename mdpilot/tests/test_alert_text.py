@@ -2,6 +2,7 @@
 import json
 import os
 import unittest  # noqa: TID251
+from unittest import mock  # noqa: TID251
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -14,6 +15,7 @@ from openpilot.mdpilot.runtime.status_alert import StatusAlert
 from openpilot.selfdrive.selfdrived.events import AlertSize
 
 MAX_TEXT_WIDTH = 2160 - 300
+MICI_TITLE_MAX = 16  # characters; the mici alert renderer drops the second line under a longer title
 
 
 class FakeParams:
@@ -47,6 +49,14 @@ class TestForkAlertText(unittest.TestCase):
         elif a.alert_size == AlertSize.mid:
           self.assertTrue(len(a.alert_text_1) > 0 and len(a.alert_text_2) > 0)
         self.assertGreaterEqual(a.duration, 0.)
+
+  def test_mici_titles_leave_room_for_the_second_line(self):
+    with mock.patch("openpilot.mdpilot.features.follow_cruise.alerts.is_mici", return_value=True), \
+         mock.patch("openpilot.mdpilot.runtime.status_alert.is_mici", return_value=True):
+      alerts = fork_alerts()
+    for a in alerts:
+      with self.subTest(alert=a.alert_type):
+        self.assertLessEqual(len(a.alert_text_1), MICI_TITLE_MAX)
 
   def test_text_fits_the_screen(self):
     fonts_dir = os.path.join(BASEDIR, "selfdrive/assets/fonts")
