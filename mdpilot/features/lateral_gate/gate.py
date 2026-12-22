@@ -1,6 +1,6 @@
-"""Withholds lateral control at low speed until the lane lines are clear, and while a blinker is on without a
+"""Withholds lateral control at low speed until the lane lines are clear, and while one blinker is on without a
 lane change. Above LOW_SPEED_LATERAL_MAX the low-speed check latches off until the car slows below
-LOW_SPEED_LATERAL_MIN."""
+LOW_SPEED_LATERAL_MIN; lane lines already clear by then keep lateral control without a break."""
 from openpilot.mdpilot import manifest
 from openpilot.mdpilot.upstream import CV, DT_CTRL, log
 
@@ -10,8 +10,8 @@ LOW_SPEED_LATERAL_MAX = 30 * CV.KPH_TO_MS
 LOW_SPEED_LATERAL_MIN = 20 * CV.KPH_TO_MS
 LOW_SPEED_LANE_PROB_ENTER = 0.60
 LOW_SPEED_LANE_PROB_EXIT = 0.40
-LOW_SPEED_LANE_WIDTH_MIN = 2.7
-LOW_SPEED_LANE_WIDTH_MAX = 4.2
+LOW_SPEED_LANE_WIDTH_ENTER = (2.7, 4.2)
+LOW_SPEED_LANE_WIDTH_EXIT = (2.5, 4.4)
 LOW_SPEED_LANE_CONFIRM_FRAMES = int(0.3 / DT_CTRL)
 LOW_SPEED_LANE_DROP_FRAMES = int(0.1 / DT_CTRL)
 LOW_SPEED_TURN_ANGLE = 90.0
@@ -61,24 +61,25 @@ class Gate:
     elif CS.vEgo < LOW_SPEED_LATERAL_MIN:
       self.low_speed_lat_latched = False
 
-    if self.CP.notCar or self.low_speed_lat_latched:
-      self._reset_low_speed_lat()
-      return True
+    self._update_low_speed_lat_ready(CS, model_v2)
+    return self.CP.notCar or self.low_speed_lat_latched or self.low_speed_lat_ready
 
+  def _update_low_speed_lat_ready(self, CS, model_v2) -> None:
     turning = (abs(CS.steeringAngleDeg) > LOW_SPEED_TURN_ANGLE or
                ((CS.leftBlinker or CS.rightBlinker) and abs(CS.steeringAngleDeg) > LOW_SPEED_BLINKER_TURN_ANGLE))
     if turning:
       self._reset_low_speed_lat()
-      return False
+      return
 
     lane_data = self._lane_data(model_v2)
     lane_confirmed = False
     lane_lost = True
     if lane_data is not None:
       lane_prob, lane_width = lane_data
-      lane_width_valid = LOW_SPEED_LANE_WIDTH_MIN <= lane_width <= LOW_SPEED_LANE_WIDTH_MAX
-      lane_confirmed = lane_prob >= LOW_SPEED_LANE_PROB_ENTER and lane_width_valid
-      lane_lost = lane_prob < LOW_SPEED_LANE_PROB_EXIT or not lane_width_valid
+      enter_min, enter_max = LOW_SPEED_LANE_WIDTH_ENTER
+      exit_min, exit_max = LOW_SPEED_LANE_WIDTH_EXIT
+      lane_confirmed = lane_prob >= LOW_SPEED_LANE_PROB_ENTER and enter_min <= lane_width <= enter_max
+      lane_lost = lane_prob < LOW_SPEED_LANE_PROB_EXIT or not exit_min <= lane_width <= exit_max
 
     if lane_confirmed:
       self.low_speed_lane_good_frames += 1
@@ -95,10 +96,7 @@ class Gate:
     if self.low_speed_lane_bad_frames >= LOW_SPEED_LANE_DROP_FRAMES:
       self.low_speed_lat_ready = False
 
-    return self.low_speed_lat_ready
-
   def _blinker_lat_allowed(self, CS, model_v2) -> bool:
-    blinker_on = CS.leftBlinker or CS.rightBlinker
     lc_active = model_v2.meta.laneChangeState != LaneChangeState.off
 
     if lc_active:
@@ -106,11 +104,12 @@ class Gate:
       self.blinker_lat_suspended = False
       return True
 
-    if blinker_on:
+    # Both on, as with the hazard lights, neither starts nor ends a suspension.
+    if CS.leftBlinker != CS.rightBlinker:
       self.blinker_no_lc_frames += 1
       if self.blinker_no_lc_frames >= BLINKER_SUSPEND_FRAMES:
         self.blinker_lat_suspended = True
-    else:
+    elif not CS.leftBlinker:
       self.blinker_no_lc_frames = 0
       self.blinker_lat_suspended = False
 
