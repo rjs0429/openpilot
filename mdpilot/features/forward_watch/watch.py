@@ -11,11 +11,14 @@ STANDSTILL_CONFIRM_S       = 3.0   # seconds of continuous standstill before mon
 LEAD_DEPART_SPEED_MS       = 0.5   # m/s — vLeadK above which lead is considered departing
 ALERT_DELAY_ATTENTIVE_S    = 1.0   # seconds to wait before alerting an attentive driver
 ALERT_DELAY_DISTRACTED_S   = 0.2   # seconds to wait before alerting an inattentive driver
+SIGNAL_DELAY_DISTRACTED_S  = 0.5   # same for a signal: at a red light the model can drop shouldStop for a few frames
+SIGNAL_DELAY_UNSURE_S      = 2.0   # same for a signal, and any driver, while the model's confidence is low
+WITHDRAW_S                 = 2.0   # seconds the road has to be blocked again before the alert is taken back
 COOLDOWN_S                 = 1.0   # seconds to suppress re-trigger after an alert
 MONITORING_TIMEOUT_S       = 5 * 60  # maximum duration of one stopped monitoring session
 
-# modelV2.confidence minimum for shouldStop transition to be trusted
-SHOULD_STOP_MIN_CONFIDENCE = log.ModelDataV2.ConfidenceClass.yellow
+# modelV2.confidence below which a cleared signal has to hold for SIGNAL_DELAY_UNSURE_S
+SIGNAL_SURE_CONFIDENCE = log.ModelDataV2.ConfidenceClass.yellow
 
 # ── Lead-departure discrimination ──────────────────────────────────────────────
 # leadOne is vision-only here, so vLeadK is an unsigned speed magnitude and a car
@@ -26,7 +29,7 @@ LEAD_ZONE_M          = 1.5    # m — |yRel| forward-zone half-width (arm and fi
 LEAD_LAT_MAX_MS      = 0.7    # m/s — max windowed lateral speed for a forward departure
 LEAD_LAT_WINDOW_N    = 6      # frames (~0.3 s) over which the lateral-speed max is taken
 LEAD_ARM_PROB_MIN    = 0.90   # leadOne.modelProb floor to trust a lead
-LEAD_ARM_DREL_MIN_M  = 2.0    # m — reject sub-2m vision artifacts
+LEAD_ARM_DREL_MIN_M  = 1.0    # m — reject vision artifacts at the bumper
 LEAD_ARM_DREL_MAX_M  = 30.0   # m — reject distant, noisy-range leads
 
 
@@ -61,6 +64,7 @@ class ForwardWatch:
     self._stop_timer     = 0.0
     self._session_timer  = 0.0
     self._trigger_timer  = 0.0
+    self._blocked_timer  = 0.0
     self._cooldown_timer = 0.0
 
     self._should_stop_prev  = False
@@ -81,14 +85,18 @@ class ForwardWatch:
     return vps.faceDetected and not vps.isDistracted
 
   def _check_signal_cleared(self, model) -> bool:
-    """Detects shouldStop True→False transition with sufficient model confidence."""
-    cleared = (
-      self._should_stop_prev
-      and not model.action.shouldStop
-      and model.confidence >= SHOULD_STOP_MIN_CONFIDENCE
-    )
+    """Detects shouldStop True→False transition."""
+    cleared = self._should_stop_prev and not model.action.shouldStop
     self._should_stop_prev = model.action.shouldStop
     return cleared
+
+  def _alert_delay(self, model) -> float:
+    signal = self._trigger_reason != _TriggerReason.LEAD
+    if signal and model.confidence < SIGNAL_SURE_CONFIDENCE:
+      return SIGNAL_DELAY_UNSURE_S
+    if self._driver_attentive:
+      return ALERT_DELAY_ATTENTIVE_S
+    return SIGNAL_DELAY_DISTRACTED_S if signal else ALERT_DELAY_DISTRACTED_S
 
   def _reset(self) -> None:
     self._state          = _State.IDLE
@@ -102,6 +110,17 @@ class ForwardWatch:
     self._lead_armed = False
     self._lead_arm   = 0.0
     self._lead_yrel.clear()
+
+  def _resume_monitoring(self) -> None:
+    self._state          = _State.MONITORING
+    self._trigger_reason = _TriggerReason.NONE
+
+  def _blocked_again(self, radar, model, has_lead) -> bool:
+    """Whether what triggered the alert no longer holds."""
+    if self._trigger_reason != _TriggerReason.LEAD:
+      return model.action.shouldStop
+    lead = radar.leadOne
+    return has_lead and lead.vLeadK < LEAD_DEPART_SPEED_MS and lead.dRel < LEAD_ARM_DREL_MAX_M
 
   def _update_lead(self, radar, has_lead) -> bool:
     """Two-stage lead departure test.
@@ -171,7 +190,7 @@ class ForwardWatch:
     dm    = sm['driverMonitoringState']
 
     stopped       = cs.standstill
-    parked        = cs.gearShifter == car.CarState.GearShifter.park
+    parking       = cs.gearShifter in (car.CarState.GearShifter.park, car.CarState.GearShifter.reverse)
     has_lead      = lead_present(radar.leadOne)
     left_blinker  = cs.leftBlinker
     right_blinker = cs.rightBlinker
@@ -181,9 +200,9 @@ class ForwardWatch:
     self._driver_attentive = self._is_attentive(dm)
     self._alert_requested  = False
 
-    # The settings toggle is the feature's only enable gate. Park always
-    # cancels the current session, regardless of the state it was in.
-    if not self.params.get_bool("ForwardWatchEnabled") or parked:
+    # The settings toggle is the feature's only enable gate. Park and reverse
+    # always cancel the current session, regardless of the state it was in.
+    if not self.params.get_bool("ForwardWatchEnabled") or parking:
       self._reset()
       return
 
@@ -198,6 +217,9 @@ class ForwardWatch:
         cloudlog.info("forwardwatchd: monitoring timed out")
         return
 
+    # The lead's ARM latch follows the whole stop, whatever the state.
+    lead_departed = stopped and self._update_lead(radar, has_lead)
+
     if self._state == _State.IDLE:
       if stopped:
         self._state      = _State.STOPPED_COUNTING
@@ -208,7 +230,6 @@ class ForwardWatch:
         self._reset()
       else:
         self._stop_timer += DT_MDL
-        self._update_lead(radar, has_lead)   # warm the lead ARM latch before monitoring
         if self._stop_timer >= STANDSTILL_CONFIRM_S:
           self._state         = _State.MONITORING
           self._session_timer = 0.0
@@ -218,12 +239,11 @@ class ForwardWatch:
       if not stopped:
         self._reset()
       else:
-        fire = self._update_lead(radar, has_lead)
         triggered = False
 
-        if has_lead:
-          # Lead-car mode: signal state is ignored; react to lead departure only
-          if fire:
+        if has_lead and self._lead_armed:
+          # Waiting behind a confirmed lead: signal state is ignored; react to its departure only
+          if lead_departed:
             triggered = True
             self._trigger_reason = _TriggerReason.LEAD
         else:
@@ -242,11 +262,13 @@ class ForwardWatch:
     elif self._state == _State.TRIGGERED:
       if not stopped:
         self._reset()
+      elif self._trigger_reason != _TriggerReason.LEAD and model.action.shouldStop:
+        self._resume_monitoring()
       else:
         self._trigger_timer += DT_MDL
-        delay = ALERT_DELAY_ATTENTIVE_S if self._driver_attentive else ALERT_DELAY_DISTRACTED_S
-        if self._trigger_timer >= delay:
-          self._state = _State.ALERTING
+        if self._trigger_timer >= self._alert_delay(model):
+          self._state         = _State.ALERTING
+          self._blocked_timer = 0.0
           cloudlog.info("forwardwatchd: alert threshold reached")
 
     elif self._state == _State.ALERTING:
@@ -256,7 +278,12 @@ class ForwardWatch:
         self._cooldown_timer = 0.0
         cloudlog.info("forwardwatchd: driver responded, entering cooldown")
       else:
-        self._alert_requested = True
+        self._blocked_timer = self._blocked_timer + DT_MDL if self._blocked_again(radar, model, has_lead) else 0.0
+        if self._blocked_timer >= WITHDRAW_S:
+          self._resume_monitoring()
+          cloudlog.info("forwardwatchd: road blocked again, alert withdrawn")
+        else:
+          self._alert_requested = True
 
     elif self._state == _State.COOLDOWN:
       self._cooldown_timer += DT_MDL
@@ -264,7 +291,7 @@ class ForwardWatch:
         self._reset()
 
     elif self._state == _State.TIMED_OUT:
-      # Do not re-arm while the same stopped session continues. Moving, Park,
+      # Do not re-arm while the same stopped session continues. Moving, Park, reverse
       # or toggling the feature off resets the state and permits a new session.
       if not stopped:
         self._reset()

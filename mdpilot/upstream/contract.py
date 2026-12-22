@@ -83,7 +83,7 @@ FIELDS = (
 
 # (schema enum path, values the fork uses)
 ENUMS = (
-  ("car.CarState.GearShifter", ("park", "drive", "sport")),
+  ("car.CarState.GearShifter", ("park", "reverse", "drive", "sport")),
   ("log.ModelDataV2.ConfidenceClass", ("green", "yellow")),
   ("log.LaneChangeState", ("off",)),
 )
