@@ -23,13 +23,16 @@ FEATURES = {
 OFF_ENV = "MDPILOT_OFF"
 
 
+def switched_off() -> set[str]:
+  return {f for f in os.environ.get(OFF_ENV, "").split(",") if f}
+
+
 def enabled(feature: str) -> bool:
-  return FEATURES.get(feature, False) and feature not in os.environ.get(OFF_ENV, "").split(",")
+  return FEATURES.get(feature, False) and feature not in switched_off()
 
 
 def switch_off(feature: str) -> None:
-  off = {f for f in os.environ.get(OFF_ENV, "").split(",") if f}
-  os.environ[OFF_ENV] = ",".join(sorted(off | {feature}))
+  os.environ[OFF_ENV] = ",".join(sorted(switched_off() | {feature}))
 
 
 def repo_root() -> Path:

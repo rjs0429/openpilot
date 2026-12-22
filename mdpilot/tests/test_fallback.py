@@ -220,6 +220,13 @@ class TestHealth(unittest.TestCase):
     self.assertEqual("follow_cruise, lateral_gate", alert.alerts()[0].alert_text_2)
     self.assertEqual([], StatusAlert(FakeParams()).alerts())
 
+  def test_status_alert_names_what_the_manager_switched_off(self):
+    from openpilot.mdpilot import manifest
+    alert = StatusAlert(FakeParams({"lateral_gate": "controlsd"}))
+    with mock.patch.dict(os.environ, {manifest.OFF_ENV: "follow_cruise"}):
+      alert.update()
+    self.assertEqual("follow_cruise, lateral_gate", alert.alerts()[0].alert_text_2)
+
 
 class FakeCar:
   def __init__(self):

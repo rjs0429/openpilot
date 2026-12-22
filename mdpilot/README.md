@@ -43,7 +43,7 @@ under the fork module's process title.
    library (and `manifest.py`) at the top. If a process entry is missing or cannot be set up when the manager builds
    its process list, its features are switched off in every process. Failures inside a process (attaching, or a
    feature call through `runtime.guard`; `hooks.LateralGate` for the lateral gate) leave that process stock for the
-   feature and record it in `MdpilotStatus` (cleared when the manager restarts); the fork's selfdrived shows it as an
+   feature and record it in `MdpilotStatus` (cleared when the manager restarts); the fork's selfdrived shows both as an
    alert. Once `follow_cruise` is recorded off, card stops handing commands to the car, so the car stops following.
 7. Only the files in `manifest.HOOKS` may differ from upstream, and each listed line must be there once;
    `tests/test_hooks.py` enforces both.

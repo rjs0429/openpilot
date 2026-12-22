@@ -1,3 +1,4 @@
+from openpilot.mdpilot.manifest import switched_off
 from openpilot.mdpilot.runtime.health import read_status
 from openpilot.mdpilot.upstream import Params
 from openpilot.mdpilot.upstream.alerts import AlertSize, AlertStatus, AudibleAlert, Priority, VisualAlert, is_mici, permanent_alert
@@ -16,7 +17,8 @@ class StatusAlert:
 
   def update(self) -> None:
     if self.frame % CHECK_EVERY == 0:
-      off = sorted(read_status(self.params))
+      # The manager sets up the processes before it clears the recorded status, so its own switch-offs are read apart.
+      off = sorted(read_status(self.params).keys() | switched_off())
       self.alert = None
       if off:
         title = "md features off" if is_mici() else "MD Features Off"
