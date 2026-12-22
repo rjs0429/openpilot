@@ -17,6 +17,9 @@ class FakeHud:
     self.next_speed = SET_SPEED_NA
     self.drawn = []
 
+  def drawing_top_icons(self):
+    return bool(self.drawn)
+
   def _update_state(self):
     self.set_speed = self.next_speed
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
@@ -53,6 +56,14 @@ class TestHud(unittest.TestCase):
     self.hud._set_speed_changed_time = self.clock
     self.hud._draw_set_speed(None)
     self.assertEqual([(True, shown)], self.hud.drawn)
+
+  def test_driver_icon_is_hidden_only_while_the_set_speed_shows(self):
+    self._set(98.)
+    self.assertFalse(self.hud.drawing_top_icons())
+    self.hud._draw_set_speed(None)
+    self.assertTrue(self.hud.drawing_top_icons())
+    self._set(SET_SPEED_NA)
+    self.assertFalse(self.hud.drawing_top_icons())
 
   def test_cruise_leaving_does_not_show(self):
     self._set(98.)

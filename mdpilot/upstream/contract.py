@@ -34,6 +34,7 @@ METHODS = (
    "alert_size", "priority", "visual_alert", "audible_alert", "duration", "creation_delay"]),
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer", "_update_state", ["self"]),
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer", "_draw_set_speed", ["self", "rect"]),
+  ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer", "drawing_top_icons", ["self"]),
 )
 
 # (module, function or class.method, text its source must contain)

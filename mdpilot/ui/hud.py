@@ -18,6 +18,10 @@ def build(HudRenderer):
         if self.is_cruise_set:
           self._md_shown_at = get_time()
 
+    def drawing_top_icons(self) -> bool:
+      # Upstream's answer, which hides the driver icon, only moves on while the set speed is being drawn.
+      return self.is_cruise_set and super().drawing_top_icons()
+
     def _draw_set_speed(self, rect) -> None:
       if self._md_failed:
         return super()._draw_set_speed(rect)
