@@ -6,9 +6,9 @@ from cereal import car, log
 from openpilot.common.realtime import DT_MDL
 from openpilot.mdpilot.features.follow_cruise.coast import coast_decel
 from openpilot.mdpilot.features.follow_cruise.planner import (ACCEL_REQUEST_TIME, COAST_MIN_DWELL, LEAD_ENTER_TIME, LEAD_EXIT_TIME,
-                                                              MIN_GAP_M, MIN_GAP_T, REACTION_T, TREND_FAST_THW, TREND_THW,
-                                                              FollowPlanner, GapTrend, LeadFilter, envelope_speed, needed_decel,
-                                                              required_decel)
+                                                              MIN_GAP_M, MIN_GAP_T, REACTION_T, TARGET_RISE_TAU, TREND_FAST_THW,
+                                                              TREND_THW, FollowPlanner, GapTrend, LeadFilter, envelope_speed,
+                                                              needed_decel, required_decel)
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 
 SERVICES = ['carState', 'carControl', 'controlsState', 'selfdriveState', 'liveParameters', 'radarState', 'modelV2']
@@ -177,6 +177,27 @@ class TestFollowPlanner(unittest.TestCase):
     out = run(Follower(), scene, 2.)
     assert out.v_target <= 25.
 
+  def test_target_drops_at_once_and_rises_slowly(self):
+    follower, scene = Follower(), Scene(v_ego=22., v_cruise=20.)
+    self.assertAlmostEqual(20., run(follower, scene, DT_MDL).v_target)
+    scene.cs.cruiseState.speed = 25.
+    self.assertAlmostEqual(20. + 5. * DT_MDL / TARGET_RISE_TAU, run(follower, scene, DT_MDL).v_target, places=4)
+    scene.cs.cruiseState.speed = 19.
+    self.assertAlmostEqual(19., run(follower, scene, DT_MDL).v_target)
+
+  def test_a_new_session_knows_nothing_of_the_last(self):
+    follower, scene = Follower(), Scene(v_ego=25., v_cruise=25.)
+    scene.set_lead(40., 18.)
+    out = run(follower, scene, 2.)
+    assert out.coast_request and out.alert_level and out.lead_valid
+    scene.cs.cruiseState.speed = 0.
+    out = run(follower, scene, DT_MDL)
+    assert not (out.active or out.coast_request or out.alert_level or out.lead_valid)
+    scene.cs.cruiseState.speed = 25.
+    out = run(follower, scene, DT_MDL)
+    assert out.active
+    assert not (out.coast_request or out.alert_level or out.lead_valid or out.lead_limited)
+
   def test_slower_lead_requests_a_coast(self):
     scene = Scene(v_ego=25., v_cruise=25.)
     scene.set_lead(70., 20.)
@@ -213,6 +234,11 @@ class TestFollowPlanner(unittest.TestCase):
     scene.set_lead(20., 12.)
     out = run(Follower(), scene, 0.5)
     assert out.alert_level == 2
+
+  def test_collision_needs_a_lead_seen_for_sure(self):
+    scene = Scene(v_ego=25., v_cruise=25.)
+    scene.set_lead(20., 12., prob=0.8)
+    assert run(Follower(), scene, 1.).alert_level == 1
 
   def test_coast_released_once_the_lead_pulls_away(self):
     follower = Follower()

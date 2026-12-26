@@ -5,6 +5,7 @@ import importlib
 import inspect
 import os
 import textwrap
+from types import SimpleNamespace
 
 from openpilot.mdpilot.manifest import repo_root
 
@@ -39,15 +40,27 @@ METHODS = (
 
 # (module, function or class.method, text its source must contain)
 SOURCES = (
+  ("openpilot.mdpilot.upstream", "messaging.SubMaster.update", "self.update_msgs(time.monotonic(), msgs)"),
+  ("openpilot.mdpilot.upstream", "messaging.SubMaster.update_msgs", "self.recv_time[s] = cur_time"),
+  ("openpilot.selfdrive.car.card", "Car.__init__", "messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'])"),
   ("openpilot.selfdrive.car.card", "Car.controls_update", "self.sm.all_alive(['carControl'])"),
   ("openpilot.selfdrive.car.card", "Car.controls_update", "self.CI.apply("),
   ("openpilot.selfdrive.car.card", "Car.step", "CS, RD = self.state_update()"),
+  ("openpilot.selfdrive.controls.lib.desire_helper", "DesireHelper.update", "v_ego < LANE_CHANGE_SPEED_MIN"),
+  ("openpilot.selfdrive.selfdrived.alertmanager", "AlertManager.process_alerts",
+   "(v.alert.priority, v.start_frame) > (ae.alert.priority, ae.start_frame)"),
+  ("openpilot.selfdrive.selfdrived.selfdrived", "SelfdriveD.publish_selfdriveState",
+   "if (self.sm.frame % int(1. / DT_CTRL) == 0) or (self.events.names != self.events_prev):"),
+  ("openpilot.selfdrive.selfdrived.selfdrived", "SelfdriveD.update_alerts", "self.state_machine.current_alert_types"),
   ("openpilot.selfdrive.selfdrived.selfdrived", "SelfdriveD.update_alerts", "self.AM.add_many(self.sm.frame"),
   ("openpilot.selfdrive.selfdrived.selfdrived", "SelfdriveD.update_alerts", "self.AM.process_alerts("),
   ("openpilot.selfdrive.selfdrived.selfdrived", "SelfdriveD.step", "self.update_events(CS)"),
+  ("openpilot.selfdrive.selfdrived.selfdrived", "SelfdriveD.step",
+   "self.enabled, self.active = self.state_machine.update(self.events)"),
   ("openpilot.selfdrive.controls.plannerd", "main", "longitudinal_planner.publish(sm, pm)"),
   ("openpilot.selfdrive.locationd.torqued", "TorqueEstimator.__init__", "CP.brand in ALLOWED_CARS"),
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer._update_state", "car_state.vCruiseCluster"),
+  ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer._update_state", "self.set_speed ="),
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer._update_state", "self.is_cruise_set ="),
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer._draw_set_speed", "self._set_speed_changed_time"),
   ("openpilot.selfdrive.ui.mici.onroad.hud_renderer", "HudRenderer._draw_set_speed", "self._engaged"),
@@ -58,6 +71,15 @@ SOURCES = (
 
 # processes the fork replaces by name
 PROCESSES = ("card", "plannerd", "selfdrived", "torqued", "hardwared", "ui")
+
+# processes the features need while this car drives
+ONROAD_PROCESSES = ("card", "controlsd", "modeld", "plannerd", "radard", "selfdrived", "hardwared", "soundd", "ui")
+
+# upstream parameters the fork reads
+PARAMS = ("LateralManeuverMode",)
+
+# sounds the fork's alerts use -> times each one plays, None to repeat while the alert shows
+SOUNDS = {"prompt": 1, "promptRepeat": None, "warningSoft": None}
 
 # services the fork subscribes to or publishes
 SERVICES = ("carState", "carControl", "radarState", "modelV2", "driverMonitoringState", "followPlanMD", "forwardWatchState")
@@ -70,9 +92,10 @@ FIELDS = (
   ("car.CarParams", ("brand", "notCar")),
   ("car.CarState", ("vEgo", "vEgoCluster", "aEgo", "standstill", "gearShifter", "leftBlinker", "rightBlinker",
                     "steeringAngleDeg", "vCruise", "vCruiseCluster", "cruiseState", "doorOpen", "seatbeltUnlatched",
-                    "parkingBrake", "steerFaultTemporary", "canValid")),
+                    "parkingBrake", "steerFaultTemporary", "steerFaultPermanent", "canValid", "buttonEvents",
+                    "buttonEnable")),
   ("car.CarState.CruiseState", ("speed", "speedCluster")),
-  ("car.CarControl", ("orientationNED",)),
+  ("car.CarControl", ("orientationNED", "latActive")),
   ("log.RadarState", ("leadOne",)),
   ("log.SelfdriveState", ("personality",)),
   ("log.RadarState.LeadData", ("status", "dRel", "vLead", "vLeadK", "yRel", "modelProb")),
@@ -87,6 +110,7 @@ FIELDS = (
 # (schema enum path, values the fork uses)
 ENUMS = (
   ("car.CarState.GearShifter", ("park", "reverse", "drive", "sport")),
+  ("car.CarState.ButtonEvent.Type", ("cancel",)),
   ("log.ModelDataV2.ConfidenceClass", ("green", "yellow")),
   ("log.LaneChangeState", ("off",)),
 )
@@ -157,6 +181,22 @@ def check_processes() -> None:
       f"upstream runs {name} from {stock}, the fork attaches to {upstream}"
 
 
+def check_onroad_processes() -> None:
+  from opendbc.car.avante_md.interface import CarInterface
+  from openpilot.system.manager.process_config import managed_processes
+  CP = CarInterface.get_non_essential_params("AVANTE_MD_2012")
+  no_params = SimpleNamespace(get_bool=lambda key: False)
+  procs = [managed_processes[name] for name in ONROAD_PROCESSES]
+  stopped = [p.name for p in procs if not (p.enabled and p.should_run(True, no_params, CP))]
+  assert not stopped, f"upstream no longer runs {stopped} while this car drives"
+
+
+def check_params() -> None:
+  from openpilot.common.params import Params
+  missing = [key for key in PARAMS if key.encode() not in Params().all_keys()]
+  assert not missing, f"upstream no longer has the parameters {missing}"
+
+
 def _function_ast(module: str, dotted: str) -> ast.AST:
   return ast.parse(textwrap.dedent(inspect.getsource(_attr(importlib.import_module(module), dotted))))
 
@@ -191,9 +231,61 @@ def check_enums() -> None:
 
 
 def check_alerts() -> None:
-  from openpilot.selfdrive.selfdrived.events import ET, EventName
+  from openpilot.selfdrive.selfdrived.events import ET, EVENTS, EventName
   assert hasattr(EventName, "fcw"), "EventName.fcw is gone"
   assert ET.PERMANENT == "permanent", "ET.PERMANENT changed"
+  assert ET.PERMANENT in EVENTS[EventName.fcw], "the collision warning no longer shows while openpilot is off"
+  assert hasattr(ET, "SOFT_DISABLE"), "ET.SOFT_DISABLE is gone"
+
+
+def check_canceled_fault() -> None:
+  from openpilot.selfdrive.selfdrived.events import ET, Events, EventName
+  from openpilot.selfdrive.selfdrived.state import State, StateMachine
+  state_machine, events = StateMachine(), Events()
+  state_machine.state = State.enabled
+  events.add(EventName.buttonCancel)
+  events.add(EventName.steerTempUnavailable)
+  state_machine.update(events)
+  shown = state_machine.current_alert_types
+  assert shown == [ET.PERMANENT, ET.USER_DISABLE], f"upstream now shows {shown} for a fault with a cancel, see SteeringOffAlert"
+
+
+def check_silent_selfdrived() -> None:
+  from openpilot.mdpilot.processes.card_md import SELFDRIVED_TIMEOUT
+  from openpilot.selfdrive.selfdrived.state import SOFT_DISABLE_TIME
+  from openpilot.selfdrive.ui import soundd
+  from openpilot.selfdrive.ui.mici.onroad import alert_renderer
+  warned = max(soundd.SELFDRIVE_STATE_TIMEOUT, alert_renderer.SELFDRIVE_STATE_TIMEOUT)
+  # The last onroadEvents can be a second older than the selfdriveState the warning counts from.
+  assert warned + 1 + SOFT_DISABLE_TIME <= SELFDRIVED_TIMEOUT < warned + 2 * SOFT_DISABLE_TIME, \
+    f"upstream warns after {warned} s without selfdrived, card ends steering after {SELFDRIVED_TIMEOUT} s"
+
+
+def check_sounds() -> None:
+  from openpilot.mdpilot.upstream.alerts import AudibleAlert
+  from openpilot.selfdrive.ui.soundd import sound_list
+  plays = {name: sound_list[getattr(AudibleAlert, name)][1] for name in SOUNDS}
+  assert plays == SOUNDS, f"the alert sounds now play {plays} times, the fork expects {SOUNDS}"
+
+
+def check_lead() -> None:
+  from cereal import log
+  from openpilot.mdpilot.upstream import lead_present
+  from openpilot.selfdrive.controls import radard
+  car_ahead = SimpleNamespace(x=[30.], y=[-2.], v=[8.], a=[0.])
+  lead, unsure = (log.RadarState.LeadData.new_message(**radard.get_lead(10., True, {}, car_ahead, 10., prob))
+                  for prob in (0.6, 0.5))
+  assert lead_present(lead) and not lead_present(unsure), "radard no longer takes a lead from probability 0.5 up"
+  got = {name: round(getattr(lead, name), 3) for name in ("dRel", "yRel", "vLead", "vLeadK")}
+  want = {"dRel": 30. - radard.RADAR_TO_CAMERA, "yRel": 2., "vLead": 8., "vLeadK": 8.}
+  assert got == want, f"a car 30 m ahead, 2 m to the left, at 8 m/s is now {got}, the fork expects {want}"
+
+
+def check_radar() -> None:
+  from opendbc.car.avante_md.interface import CarInterface
+  RI = CarInterface.RadarInterface(CarInterface.get_non_essential_params("AVANTE_MD_2012"))
+  sent = sum(RI.update([]) is not None for _ in range(100))
+  assert sent == 20, f"a car without a radar now publishes radar data {sent} times a second, radard expects 20"
 
 
 def check_services() -> None:
@@ -253,8 +345,12 @@ def check_toggles() -> None:
   src = path.read_text()
   missing = [text for text in TOGGLES_TEXT if text not in src]
   assert not missing, f"{TOGGLES_FILE} no longer has {missing}"
+  from openpilot.mdpilot.upstream.ui import BigMultiParamToggle, BigParamControl
+  inspect.signature(BigParamControl).bind("title", "param")
+  inspect.signature(BigMultiParamToggle).bind("title", "param", ["option"])
 
 
-CHECKS = (check_imports, check_class_swaps, check_methods, check_sources, check_processes, check_plannerd_services,
-          check_event_early_returns, check_services, check_fields, check_enums, check_planner, check_car_controller,
-          check_power_monitoring, check_torqued, check_toggles, check_alerts)
+CHECKS = (check_imports, check_class_swaps, check_methods, check_sources, check_processes, check_onroad_processes,
+          check_params, check_plannerd_services, check_event_early_returns, check_services, check_fields, check_enums,
+          check_planner, check_lead, check_radar, check_car_controller, check_power_monitoring, check_torqued,
+          check_toggles, check_alerts, check_canceled_fault, check_silent_selfdrived, check_sounds)

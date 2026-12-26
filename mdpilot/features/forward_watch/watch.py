@@ -172,10 +172,10 @@ class ForwardWatch:
     if not self._lead_armed:               # FIRE: forward departure only
       return False
 
-    lat_max = 0.0
-    if len(self._lead_yrel) >= 2:
-      ys = self._lead_yrel
-      lat_max = max(abs(ys[i] - ys[i - 1]) for i in range(1, len(ys))) / DT_MDL
+    ys = self._lead_yrel
+    if len(ys) < 2:                        # no lateral speed yet
+      return False
+    lat_max = max(abs(ys[i] - ys[i - 1]) for i in range(1, len(ys))) / DT_MDL
 
     return (departing
             and abs(lead.yRel) < LEAD_ZONE_M

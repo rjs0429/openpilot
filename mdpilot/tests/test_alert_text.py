@@ -11,6 +11,7 @@ from openpilot.common.basedir import BASEDIR
 from openpilot.mdpilot import manifest
 from openpilot.mdpilot.features.follow_cruise.alerts import CruiseOffAlert, FollowAlerts
 from openpilot.mdpilot.features.forward_watch.alerts import ForwardWatchAlerts
+from openpilot.mdpilot.features.lateral_gate.alerts import SteeringOffAlert
 from openpilot.mdpilot.runtime.status_alert import StatusAlert
 from openpilot.selfdrive.selfdrived.events import AlertSize
 
@@ -37,7 +38,7 @@ def fork_alerts():
   status = StatusAlert(FakeParams({"MdpilotStatus": json.dumps(every_feature)}))
   status.update()
   return [follow.decel_limit_alert, follow.plan_lost_alert, follow.accel_alert, ForwardWatchAlerts(FakeParams({})).ready_alert,
-          *CruiseOffAlert().reason_alerts, *status.alerts()]
+          *CruiseOffAlert().reason_alerts, SteeringOffAlert().alert, *status.alerts()]
 
 
 class TestForkAlertText(unittest.TestCase):
@@ -52,6 +53,7 @@ class TestForkAlertText(unittest.TestCase):
 
   def test_mici_titles_leave_room_for_the_second_line(self):
     with mock.patch("openpilot.mdpilot.features.follow_cruise.alerts.is_mici", return_value=True), \
+         mock.patch("openpilot.mdpilot.features.lateral_gate.alerts.is_mici", return_value=True), \
          mock.patch("openpilot.mdpilot.runtime.status_alert.is_mici", return_value=True):
       alerts = fork_alerts()
     for a in alerts:

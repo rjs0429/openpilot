@@ -81,13 +81,15 @@ class TestFollowAlerts(unittest.TestCase):
       self.assertEqual(0, len(events))
 
   def test_lost_plan_while_following_prompts(self):
-    fa = make_alerts(0, alive=False)
-    frames = round(PLAN_LOST_TIME / DT_CTRL)
-    for _ in range(frames - 1):
-      fa.update_events(Events(), carstate())
-    self.assertEqual([], fa.alerts())
-    fa.update_events(Events(), carstate())
-    self.assertEqual([fa.plan_lost_alert], fa.alerts())
+    for lost in ('alive', 'valid'):
+      with self.subTest(lost=lost):
+        fa = make_alerts(0)
+        getattr(fa.sm, lost)['followPlanMD'] = False
+        for _ in range(round(PLAN_LOST_TIME / DT_CTRL) - 1):
+          fa.update_events(Events(), carstate())
+        self.assertEqual([], fa.alerts())
+        fa.update_events(Events(), carstate())
+        self.assertEqual([fa.plan_lost_alert], fa.alerts())
 
   def test_lost_plan_is_quiet_when_not_following(self):
     fa = make_alerts(0, alive=False)

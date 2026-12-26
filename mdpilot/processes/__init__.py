@@ -17,8 +17,9 @@ OVERRIDES = {
 FORWARDWATCHD = "openpilot.mdpilot.processes.forwardwatchd"
 
 
-def iscar(started: bool, params, CP) -> bool:
-  return started and not CP.notCar
+def runs_forwardwatchd(started: bool, params, CP) -> bool:
+  # In this mode lateral_maneuversd takes the last carState reader msgq has room for.
+  return started and not CP.notCar and not params.get_bool("LateralManeuverMode")
 
 
 def _fail(feature: str) -> None:
@@ -40,7 +41,7 @@ def new_processes() -> list:
   if manifest.enabled("forward_watch"):
     try:
       importlib.import_module(FORWARDWATCHD)
-      procs.append(PythonProcess("forwardwatchd", FORWARDWATCHD, iscar))
+      procs.append(PythonProcess("forwardwatchd", FORWARDWATCHD, runs_forwardwatchd))
     except Exception:
       _fail("forward_watch")
   return procs

@@ -1,8 +1,8 @@
-"""Withholds lateral control at low speed until the lane lines are clear, and while one blinker is on without a
-lane change. Above LOW_SPEED_LATERAL_MAX the low-speed check latches off until the car slows below
-LOW_SPEED_LATERAL_MIN; lane lines already clear by then keep lateral control without a break."""
+"""Withholds lateral control at low speed until the lane lines are clear, and in a turn: while one blinker stays on that
+was on below the lane change speed. Above LOW_SPEED_LATERAL_MAX the low-speed check latches off until the car slows
+below LOW_SPEED_LATERAL_MIN; lane lines already clear by then keep lateral control without a break."""
 from openpilot.mdpilot import manifest
-from openpilot.mdpilot.upstream import CV, DT_CTRL, log
+from openpilot.mdpilot.upstream import CV, DT_CTRL, LANE_CHANGE_SPEED_MIN, log
 
 LaneChangeState = log.LaneChangeState
 
@@ -31,6 +31,7 @@ class Gate:
     self.low_speed_lat_latched = False
     self.low_speed_lane_good_frames = 0
     self.low_speed_lane_bad_frames = 0
+    self.blinker_slow = False
     self.blinker_no_lc_frames = 0
     self.blinker_lat_suspended = False
 
@@ -106,10 +107,14 @@ class Gate:
 
     # Both on, as with the hazard lights, neither starts nor ends a suspension.
     if CS.leftBlinker != CS.rightBlinker:
-      self.blinker_no_lc_frames += 1
+      # A lane change can end with its blinker still on, and only at a speed too low for one does that mean a turn.
+      self.blinker_slow |= CS.vEgo < LANE_CHANGE_SPEED_MIN
+      if self.blinker_slow:
+        self.blinker_no_lc_frames += 1
       if self.blinker_no_lc_frames >= BLINKER_SUSPEND_FRAMES:
         self.blinker_lat_suspended = True
     elif not CS.leftBlinker:
+      self.blinker_slow = False
       self.blinker_no_lc_frames = 0
       self.blinker_lat_suspended = False
 

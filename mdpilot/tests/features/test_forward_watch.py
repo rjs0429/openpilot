@@ -142,6 +142,16 @@ class TestLeadAlert(unittest.TestCase):
     self.sm['modelV2'].action.shouldStop = True
     self.departs()
 
+  def test_a_car_crossing_right_after_the_lead_drops_out_is_no_departure(self):
+    run(self.fw, self.sm, 2.)
+    self.lead.status = False
+    run(self.fw, self.sm, DT_MDL)
+    self.lead.status, self.lead.vLeadK = True, 3.
+    for _ in range(round(2. / DT_MDL)):
+      run(self.fw, self.sm, DT_MDL)
+      assert self.fw._state == _State.MONITORING
+      self.lead.yRel += 1.5 * DT_MDL
+
   def test_an_inattentive_driver_hears_of_a_departure_sooner(self):
     self.sm['driverMonitoringState'].visionPolicyState.isDistracted = True
     self.lead.vLeadK = 1.
@@ -219,18 +229,20 @@ class TestForwardWatch(unittest.TestCase):
         assert fw._state == _State.STOPPED_COUNTING
 
   def test_timeout_wins_over_departure_trigger(self):
-    fw = ForwardWatch(FakeParams())
-    sm = build_sm()
-    advance_to_monitoring(fw, sm)
+    for timer, state in ((0., _State.TRIGGERED), (MONITORING_TIMEOUT_S - DT_MDL, _State.TIMED_OUT)):
+      with self.subTest(state=state.name):
+        fw = ForwardWatch(FakeParams())
+        sm = build_sm()
+        lead = sm['radarState'].leadOne
+        lead.status, lead.dRel, lead.modelProb = True, 5., 0.99
+        advance_to_monitoring(fw, sm)
 
-    fw._session_timer = MONITORING_TIMEOUT_S - DT_MDL
-    sm['radarState'].leadOne.status = True
-    sm['radarState'].leadOne.vLeadK = 1.0
-    fw.update(sm)
+        fw._session_timer = timer
+        lead.vLeadK = 1.0
+        fw.update(sm)
 
-    assert fw._state == _State.TIMED_OUT
-    assert fw._trigger_reason == _TriggerReason.NONE
-    assert not fw._alert_requested
+        assert fw._state == state
+        assert not fw._alert_requested
 
   def test_timeout_wins_over_signal_change(self):
     fw = ForwardWatch(FakeParams())

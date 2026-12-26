@@ -21,9 +21,9 @@ Everything this fork adds on top of upstream openpilot, for the 2012 Hyundai Ava
 
 | Feature | Where it runs | How it attaches |
 |---|---|---|
-| `follow_cruise` (gap assist) | plannerd, card, selfdrived, ui + the car port | class swap; the plan reaches the port through `CarController.set_follow_command`, valid for one cycle. The `MdCruiseMode` setting (off / cruise / gap assist) reaches it through `set_cruise_enabled`; the set speed shown is the port's estimate (`cruise_display_kph`) |
-| `forward_watch` | own process `forwardwatchd` + selfdrived | new process; alert added straight to the AlertManager |
-| `lateral_gate` | controlsd | `hooks.LateralGate` (controlsd decides and uses `latActive` in one method, so it keeps a 3-line hook) |
+| `follow_cruise` (gap assist) | plannerd, card, selfdrived, ui + the car port | class swap; the plan reaches the port through `CarController.set_follow_command`, valid for one cycle. The `MdCruiseMode` setting (off / cruise / gap assist) reaches it through `set_cruise_enabled`; the set speed shown is the port's estimate (`cruise_display_kph`). The card subclass also ends steering once selfdrived falls silent, so without this feature nothing does |
+| `forward_watch` | own process `forwardwatchd` + selfdrived | new process, which rests in upstream's lateral maneuver mode; alert added straight to the AlertManager |
+| `lateral_gate` | controlsd, selfdrived | `hooks.LateralGate` (controlsd decides and uses `latActive` in one method, so it keeps a 3-line hook); the alert for a fault that ends steering goes straight to the AlertManager, and only while `follow_cruise` or `forward_watch` swaps selfdrived's class |
 | `power` | hardwared | overrides `power_monitoring` values before upstream `main()` |
 | `torque_learning` | torqued | adds the brand to `ALLOWED_CARS` before upstream `main()` |
 
@@ -38,7 +38,8 @@ under the fork module's process title.
    `custom.capnp` reserved slots for messages and `upstream.alerts.permanent_alert` for alerts.
 4. Never repurpose a field upstream gives a meaning. Hand values to the car port through its own methods.
 5. Attach in this order of preference: a new process, an attach point in `processes/`, a hook in `hooks.py`. Never
-   copy an upstream method body.
+   copy an upstream method body. Nothing new may subscribe to `carState` onroad, not even a script run over SSH: its
+   readers already fill msgq's `NUM_READERS`, and one more evicts them all, which makes openpilot disengage.
 6. Modules the manager pre-imports (`hooks.py`, `manifest.py`, `processes/*.py` entries) import only the standard
    library (and `manifest.py`) at the top. If a process entry is missing or cannot be set up when the manager builds
    its process list, its features are switched off in every process. Failures inside a process (attaching, or a

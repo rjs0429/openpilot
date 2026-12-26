@@ -1,6 +1,7 @@
 """A broken fork feature must leave the upstream process running as stock, and say so."""
 import json
 import os
+import time
 import types
 import unittest  # noqa: TID251
 from unittest import mock  # noqa: TID251
@@ -10,7 +11,8 @@ from openpilot.mdpilot import hooks
 from openpilot.mdpilot.features.follow_cruise.mode import GAP_ASSIST, PARAM as MODE_PARAM
 from openpilot.mdpilot.processes import card_md, selfdrived_md
 from openpilot.mdpilot.runtime import guard, health
-from openpilot.mdpilot.runtime.status_alert import StatusAlert
+from openpilot.mdpilot.runtime.status_alert import ANNOUNCE_CHECKS, CHECK_EVERY, StatusAlert
+from openpilot.mdpilot.upstream.alerts import ET, AlertStatus, AudibleAlert, Priority
 
 
 class Boom(Exception):
@@ -110,7 +112,7 @@ class TestHooksFallBack(unittest.TestCase):
     from openpilot.mdpilot import manifest, processes
     from openpilot.system.manager.process import PythonProcess
     cond = lambda started, params, CP: started  # noqa: E731
-    procs = [PythonProcess(name, f"selfdrive.fake.{name}", cond) for name in ("card", "plannerd")]
+    procs = [PythonProcess(name, f"selfdrive.fake.{name}", cond) for name in processes.OVERRIDES]
     real_import = processes.importlib.import_module
 
     def import_module(name):
@@ -123,6 +125,7 @@ class TestHooksFallBack(unittest.TestCase):
       out = {p.name: p for p in processes.apply(procs)}
     self.assertEqual("selfdrive.fake.card", out["card"].module)
     self.assertEqual("selfdrive.fake.plannerd", out["plannerd"].module)
+    self.assertEqual(processes.OVERRIDES["selfdrived"][0], out["selfdrived"].module)
 
   def test_forwardwatchd_entry_is_checked(self):
     from openpilot.mdpilot import manifest, processes
@@ -192,7 +195,7 @@ class TestHealth(unittest.TestCase):
     from openpilot.common.params import Params
     from openpilot.common.prefix import OpenpilotPrefix
     features = [f"feature{i}" for i in range(4)]
-    with OpenpilotPrefix("mdhealth"):
+    with OpenpilotPrefix():
       ctx = multiprocessing.get_context("fork")
       barrier = ctx.Barrier(len(features))
 
@@ -218,7 +221,6 @@ class TestHealth(unittest.TestCase):
     alert.update()
     self.assertEqual(1, len(alert.alerts()))
     self.assertEqual("follow_cruise, lateral_gate", alert.alerts()[0].alert_text_2)
-    self.assertEqual([], StatusAlert(FakeParams()).alerts())
 
   def test_status_alert_names_what_the_manager_switched_off(self):
     from openpilot.mdpilot import manifest
@@ -227,12 +229,30 @@ class TestHealth(unittest.TestCase):
       alert.update()
     self.assertEqual("follow_cruise, lateral_gate", alert.alerts()[0].alert_text_2)
 
+  def test_status_alert_stands_out_only_when_a_feature_newly_goes_off(self):
+    params = FakeParams()
+    alert = StatusAlert(params)
+
+    def shown(checks):
+      looks = set()
+      for _ in range(checks * CHECK_EVERY):
+        alert.update()
+        looks |= {(a.audible_alert, a.alert_status, a.priority) for a in alert.alerts()}
+      return looks
+
+    self.assertEqual(set(), shown(1))
+    for off in ({"follow_cruise": "card"}, {"follow_cruise": "card", "lateral_gate": "controlsd"}):
+      with self.subTest(off=off):
+        params.store[health.STATUS_PARAM] = json.dumps(off)
+        self.assertEqual({(AudibleAlert.prompt, AlertStatus.userPrompt, Priority.LOW)}, shown(ANNOUNCE_CHECKS))
+        self.assertEqual({(AudibleAlert.none, AlertStatus.normal, Priority.LOWER)}, shown(2))
+
 
 class FakeCar:
   def __init__(self):
     self.CP = car.CarParams.new_message().as_reader()
     self.CI = types.SimpleNamespace()
-    self.sm = types.SimpleNamespace(all_alive=lambda services: True)
+    self.sm = types.SimpleNamespace(all_alive=lambda services: True, recv_time={'onroadEvents': time.monotonic()})
     self.calls = []
 
   def state_update(self):
@@ -249,7 +269,9 @@ class FakeSelfdriveD:
     CP.passive = passive
     self.CP = CP.as_reader()
     self.initialized = initialized
+    self.enabled = False
     self.events = []
+    self.state_machine = types.SimpleNamespace(current_alert_types=[ET.PERMANENT])
     self.sm = types.SimpleNamespace(frame=7)
     self.AM = types.SimpleNamespace(add_many=mock.Mock())
     self.calls = []
@@ -264,24 +286,49 @@ class FakeSelfdriveD:
 class TestProcessClasses(unittest.TestCase):
   def test_car_runs_upstream_even_when_the_feature_breaks(self):
     CarMd = card_md.build(FakeCar)
+    CC = car.CarControl.new_message(latActive=True).as_reader()
     with mock.patch.object(guard, "_report"):
       c = CarMd()
       c.md_follow = guard.Guarded(types.SimpleNamespace(update_car_state=boom, push_command=boom), "follow_cruise", "card")
       self.assertEqual(("CS", "RD"), c.state_update())
-      c.controls_update("CS", "CC")
-    self.assertEqual(["state_update", ("controls_update", "CS", "CC")], c.calls)
+      c.controls_update("CS", CC)
+    self.assertEqual(["state_update", ("controls_update", "CS", CC)], c.calls)
+
+  def test_steering_ends_once_selfdrived_stops(self):
+    c = card_md.build(FakeCar)()
+    CC = car.CarControl.new_message(enabled=True, latActive=True).as_reader()
+    for silent, steering in ((card_md.SELFDRIVED_TIMEOUT - 1., True), (card_md.SELFDRIVED_TIMEOUT + 1., False)):
+      with self.subTest(silent=silent):
+        c.sm.recv_time['onroadEvents'] = time.monotonic() - silent
+        c.controls_update("CS", CC)
+        _, _, sent = c.calls[-1]
+        self.assertEqual((True, steering), (sent.enabled, sent.latActive))
+        self.assertIs(type(CC), type(sent))
 
   def test_selfdrived_adds_fork_alerts_before_upstream_processes_them(self):
     SelfdriveDMd = selfdrived_md.build(FakeSelfdriveD)
     with mock.patch.object(guard, "_report"):
       s = SelfdriveDMd()
+      s.AM.add_many.side_effect = lambda *args: s.calls.append("add_many")
       s.md_forward = guard.Guarded(types.SimpleNamespace(alerts=lambda: ["ready"], update=lambda: None), "forward_watch", "x")
       s.md_follow = guard.Guarded(types.SimpleNamespace(alerts=boom, update_events=boom), "follow_cruise", "x")
       s.md_status = guard.Guarded(None, "status", "x")
       s.update_events("CS")
       s.update_alerts("CS")
     s.AM.add_many.assert_called_once_with(7, ["ready"])
-    self.assertEqual(["update_events", "update_alerts"], s.calls)
+    self.assertEqual(["update_events", "add_many", "update_alerts"], s.calls)
+
+  def test_cruise_alerts_wait_while_upstream_warns_that_steering_is_about_to_end(self):
+    s = selfdrived_md.build(FakeSelfdriveD)()
+    s.md_status = guard.Guarded(None, "status", "x")
+    for name in ("forward", "steering_off", "follow", "cruise_off"):
+      setattr(s, f"md_{name}", guard.Guarded(types.SimpleNamespace(alerts=lambda name=name: [name]), "f", "x"))
+    for upstream, shown in (([ET.PERMANENT], {"forward", "steering_off", "follow", "cruise_off"}),
+                            ([ET.PERMANENT, ET.SOFT_DISABLE], {"forward", "steering_off"})):
+      with self.subTest(upstream=upstream):
+        s.state_machine.current_alert_types = upstream
+        s.update_alerts("CS")
+        self.assertEqual(shown, set(s.AM.add_many.call_args.args[1]))
 
   def test_selfdrived_features_follow_upstream_event_gating(self):
     SelfdriveDMd = selfdrived_md.build(FakeSelfdriveD)

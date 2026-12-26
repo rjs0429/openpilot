@@ -9,9 +9,10 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL, DT_MDL, Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
+from openpilot.selfdrive.controls.lib.desire_helper import LANE_CHANGE_SPEED_MIN
 
 __all__ = ["messaging", "car", "custom", "log", "CV", "Params", "DT_CTRL", "DT_MDL", "Priority", "config_realtime_process",
-           "cloudlog", "V_CRUISE_UNSET", "lead_present"]
+           "cloudlog", "V_CRUISE_UNSET", "LANE_CHANGE_SPEED_MIN", "lead_present"]
 
 
 def lead_present(lead) -> bool:
