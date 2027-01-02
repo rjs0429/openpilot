@@ -16,6 +16,7 @@ class FakeHud:
     self._set_speed_changed_time = 0.
     self.next_speed = SET_SPEED_NA
     self.drawn = []
+    self.drawn_speed = None
 
   def drawing_top_icons(self):
     return bool(self.drawn)
@@ -26,6 +27,7 @@ class FakeHud:
 
   def _draw_set_speed(self, rect):
     self.drawn.append((self._engaged, self._set_speed_changed_time))
+    self.drawn_speed = self.set_speed
 
 
 class TestHud(unittest.TestCase):
@@ -47,6 +49,12 @@ class TestHud(unittest.TestCase):
     self.assertEqual([(True, self.clock)], self.hud.drawn)
     self.assertFalse(self.hud._engaged)
     self.assertEqual(0., self.hud._set_speed_changed_time)
+
+  def test_set_speed_is_drawn_as_the_needle_reads(self):
+    self._set(98.)
+    self.hud._draw_set_speed(None)
+    self.assertEqual(99., self.hud.drawn_speed)
+    self.assertEqual(98., self.hud.set_speed)
 
   def test_unchanged_set_speed_does_not_show_again(self):
     self._set(98.)

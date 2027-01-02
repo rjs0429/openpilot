@@ -1,6 +1,9 @@
 """The onroad set speed belongs to the cruise: it shows for a moment whenever the cruise's set speed appears or
-changes, whether or not openpilot steers, and no longer when steering engages."""
+changes, whether or not openpilot steers, and no longer when steering engages. It is drawn as the cluster's needle
+reads: the needle sits slightly above the CAN speed that `vCruiseCluster` is in."""
 from openpilot.mdpilot.upstream.ui import get_time
+
+NEEDLE_OFFSET_KPH = 1.
 
 
 def build(HudRenderer):
@@ -26,15 +29,16 @@ def build(HudRenderer):
       if self._md_failed:
         return super()._draw_set_speed(rect)
       # Upstream draws it only while engaged and times it from its own change: lend it the cruise's instead.
-      engaged, changed = self._engaged, self._set_speed_changed_time
+      engaged, changed, set_speed = self._engaged, self._set_speed_changed_time, self.set_speed
       try:
         self._engaged, self._set_speed_changed_time = True, self._md_shown_at
+        self.set_speed = set_speed + NEEDLE_OFFSET_KPH
         super()._draw_set_speed(rect)
       except Exception:
         self._md_failed = True
         from openpilot.mdpilot.hooks import report
         report("ui", "hud")
       finally:
-        self._engaged, self._set_speed_changed_time = engaged, changed
+        self._engaged, self._set_speed_changed_time, self.set_speed = engaged, changed, set_speed
 
   return HudRendererMd
